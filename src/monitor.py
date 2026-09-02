@@ -8,8 +8,9 @@ from urllib.parse import urlencode
 
 import requests
 
+from .branches import FALLBACK_BRANCHES
 from .config import load_config
-from .districts import FALLBACK_DISTRICTS, district_name
+from .districts import FALLBACK_DISTRICTS, district_name, district_to_form_value
 from .logger import logger
 from .send_email import send_email
 from .utils import sleep_display
@@ -132,9 +133,11 @@ def _get_json(action, params, referer=None):
     return data if isinstance(data, dict) else {}
 
 
-def get_jsonAvailableDateAndTime():
-    """Fetch appointment availability data from BOCHK API."""
+def get_jsonAvailableDateAndTime(branch_code=None):
+    """Fetch appointment availability; optional branchCode uses the same public JSON API."""
     payload = "bean.appDate="
+    if branch_code:
+        payload = urlencode({"bean.appDate": "", "bean.branchCode": str(branch_code)})
     response = requests.request(
         "POST", BOCHK_API_URL, headers=BOCHK_HEADERS, data=payload, timeout=15
     )
@@ -449,45 +452,59 @@ def _districts_needing_timeslot_fallback(needed_districts, query_codes, dates_by
     return fallback_districts
 
 
-def collect_availability_by_dates(candidate_dates):
-    """Find bookable branches for known dates via jsonAvailableBrsByDT."""
+def collect_availability_by_dates(candidate_dates, branches=None):
+    """Find which known branches have the global available dates.
+
+    jsonAvailableBrsByDT / jsonBrAvailableDT need a booking session and currently
+    return empty or 404. jsonAvailableDateAndTime?bean.branchCode= works without it.
+    """
     dates = [date for date in (candidate_dates or []) if date]
     if not dates:
         return {}
-    districts = get_districts()
+    catalog = list(branches if branches is not None else FALLBACK_BRANCHES)
+    wanted = set(dates)
     logger.info(
-        "No district watchers; resolving branches for dates %s across %s districts",
+        "Resolving branches for dates %s across %s known branches",
         dates,
-        len(districts),
+        len(catalog),
     )
 
-    def probe(item):
-        _warmup_session()
-        return item["value"], _fill_via_brs_by_dt(
-            item["value"], dates, item.get("name") or item["value"]
-        )
+    def probe(branch):
+        code = str(branch.get("code") or "").strip()
+        if not code:
+            return None
+        try:
+            data = get_jsonAvailableDateAndTime(code)
+        except Exception as exc:
+            logger.warning("branch %s dateQuota failed: %s", code, exc)
+            return None
+        avail = [item for item in parse_available_dates(data) if item in wanted]
+        if not avail:
+            return None
+        district = district_to_form_value(branch.get("district") or "")
+        return {
+            "district": district,
+            "entry": {
+                "code": code,
+                "name": branch.get("name") or code,
+                "district_name": district_name(district) or district,
+                "dates": avail,
+            },
+        }
 
     result = {}
-    workers = min(6, max(1, len(districts)))
+    workers = min(8, max(1, len(catalog)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for district, entries in pool.map(probe, districts):
-            result[district] = [
-                {
-                    "code": entry.get("code") or "",
-                    "name": entry.get("name") or entry.get("code") or "",
-                    "district_name": entry.get("district_name")
-                    or district_name(district),
-                    "dates": list(entry.get("dates") or []),
-                }
-                for entry in entries or []
-                if entry.get("dates")
-            ]
+        for item in pool.map(probe, catalog):
+            if not item:
+                continue
+            result.setdefault(item["district"], []).append(item["entry"])
     booked = sum(len(entries) for entries in result.values())
     if booked:
         logger.info("Resolved %s bookable branches from date scan", booked)
     else:
         logger.warning(
-            "Available dates %s but jsonAvailableBrsByDT returned no branches",
+            "Available dates %s but no known branch returned those dates",
             dates,
         )
     return result

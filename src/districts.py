@@ -23,6 +23,16 @@ FALLBACK_DISTRICTS = [
 ]
 
 
+def district_to_form_value(value):
+    """Normalize jsonBranchDetail districtCode to the `_F` form used by watchers."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.endswith("_F"):
+        return text
+    return text + "_F"
+
+
 def district_name(value, districts=None):
     """Return display name for a district value."""
     items = districts if districts is not None else FALLBACK_DISTRICTS

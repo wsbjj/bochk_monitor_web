@@ -263,6 +263,18 @@ class BochkParseTests(unittest.TestCase):
         self.assertIn("西贡", detail["address"])
         self.assertEqual(detail["tel"], "+852 3988 2388")
 
+    def test_district_to_form_value_adds_f_suffix(self):
+        from src.districts import district_to_form_value
+
+        self.assertEqual(
+            district_to_form_value("_sai_kung_district"),
+            "_sai_kung_district_F",
+        )
+        self.assertEqual(
+            district_to_form_value("_sai_kung_district_F"),
+            "_sai_kung_district_F",
+        )
+
     def test_format_hits_includes_branch_address_and_phone(self):
         body = format_hits(
             [
@@ -388,47 +400,26 @@ class CollectAvailabilityTests(unittest.TestCase):
         mock_fill.assert_not_called()
         self.assertEqual(result["_yuen_long_district_F"][0]["dates"], ["20260903"])
 
-    @mock.patch("src.monitor.get_branch_available_dates")
-    @mock.patch("src.monitor.get_branches")
-    @mock.patch("src.monitor.get_districts")
-    @mock.patch("src.monitor._fill_via_brs_by_dt")
-    def test_date_only_watchers_resolve_branches_from_available_dates(
-        self, mock_fill, mock_districts, mock_branches, mock_dates
-    ):
-        mock_districts.return_value = [
-            {"value": "_sai_kung_district_F", "name": "西贡区"}
-        ]
-        mock_fill.return_value = [
+    @mock.patch("src.monitor.get_jsonAvailableDateAndTime")
+    def test_date_only_watchers_resolve_branches_from_available_dates(self, mock_dates):
+        mock_dates.return_value = {"dateQuota": {"20260910": "A", "20260909": "F"}}
+        catalog = [
             {
                 "code": "617",
                 "name": "西贡分行",
-                "district": "_sai_kung_district_F",
-                "district_name": "西贡区",
-                "dates": ["20260910"],
+                "district": "_sai_kung_district",
             }
         ]
-        watchers = [
-            {
-                "email": "a@qq.com",
-                "dates": ["20260903"],
-                "districts": [],
-                "branch_codes": [],
-            }
-        ]
-        from src.monitor import collect_district_availability
+        from src.monitor import collect_availability_by_dates
 
-        result = collect_district_availability(watchers, ["20260910"])
-        mock_branches.assert_not_called()
-        mock_dates.assert_not_called()
-        mock_fill.assert_called_once_with(
-            "_sai_kung_district_F", ["20260910"], "西贡区"
-        )
+        result = collect_availability_by_dates(["20260910"], branches=catalog)
+        mock_dates.assert_called_once_with("617")
         self.assertEqual(result["_sai_kung_district_F"][0]["code"], "617")
+        self.assertEqual(result["_sai_kung_district_F"][0]["name"], "西贡分行")
         self.assertEqual(result["_sai_kung_district_F"][0]["dates"], ["20260910"])
 
-    @mock.patch("src.monitor.get_districts")
-    @mock.patch("src.monitor._fill_via_brs_by_dt")
-    def test_no_available_dates_skips_hk_wide_branch_scan(self, mock_fill, mock_districts):
+    @mock.patch("src.monitor.get_jsonAvailableDateAndTime")
+    def test_no_available_dates_skips_hk_wide_branch_scan(self, mock_dates):
         from src.monitor import collect_district_availability
 
         result = collect_district_availability(
@@ -442,8 +433,7 @@ class CollectAvailabilityTests(unittest.TestCase):
             ],
             [],
         )
-        mock_districts.assert_not_called()
-        mock_fill.assert_not_called()
+        mock_dates.assert_not_called()
         self.assertEqual(result, {})
 
 
