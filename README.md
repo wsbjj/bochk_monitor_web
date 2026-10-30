@@ -1,5 +1,7 @@
 ## BOCHK 预约系统监控工具
 
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/secure-energy?utm_medium=integration&utm_source=template&utm_campaign=generic)
+
 一个功能完整的BOCHK预约系统监控工具，提供 Web 管理界面和独立后台监控功能。
 
 ### 功能特性
@@ -79,6 +81,8 @@ python run_cli.py
 #### 2. Railway 部署
 
 本项目已包含 `railway.toml`，可直接部署。
+
+也可以直接使用 [Railway 一键部署模板](https://railway.com/deploy/secure-energy?utm_medium=integration&utm_source=template&utm_campaign=generic)。
 
 **关键步骤：**
 1. 推送代码到 GitHub
