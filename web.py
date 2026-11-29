@@ -70,7 +70,7 @@ if _monitor_enabled() and _acquire_monitor_lock():
     monitor_state.start()
 
 
-def _retry_monitor_lock(attempts=24, delay=5.0):
+def _retry_monitor_lock(attempts=60, delay=1.0):
     """Keep trying to claim the poller role while a previous process exits.
 
     During a rolling deploy the outgoing process may still hold the lock for a
