@@ -8,6 +8,7 @@ import os
 import glob
 import re
 import ast
+import threading
 from time import strftime
 import time
 
@@ -46,6 +47,42 @@ JSON_PATTERN = re.compile(
 )
 
 
+# TimedRotatingFileHandler renames the active file to
+# bochk_monitor_<startup date>.log.<rotation date>, so rotated backups never
+# match the plain *.log glob the history reader used to rely on.
+ROTATED_SUFFIX_PATTERN = re.compile(r"\.log\.(\d{4}-\d{2}-\d{2})$")
+
+# The active file keeps the date the process started, so it must be read last;
+# rotated backups are ordered by the day stored in their filename suffix.
+_ACTIVE_FILE_SORT_KEY = "9999-99-99"
+
+
+def _log_file_sort_key(path):
+    """Sort rotated backups chronologically and keep the active file last."""
+    match = ROTATED_SUFFIX_PATTERN.search(path)
+    if match:
+        return match.group(1)
+    return _ACTIVE_FILE_SORT_KEY
+
+
+def _collect_log_files():
+    """Return every log file, including rotated backups, in write order."""
+    pattern = os.path.join(LOGS_DIR, "bochk_monitor_*.log*")
+    return sorted(glob.glob(pattern), key=_log_file_sort_key)
+
+
+def _log_signature(log_files):
+    """Build a cache key from the log directory and each file size/mtime."""
+    signature = [LOGS_DIR]
+    for path in log_files:
+        try:
+            stat = os.stat(path)
+            signature.append((path, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            signature.append((path, None, None))
+    return tuple(signature)
+
+
 def parse_cycle_log_line(line):
     """Parse one Monitor cycle log line into a history dict, or None."""
     cycle_match = CYCLE_PATTERN.search(line)
@@ -77,79 +114,142 @@ def parse_cycle_log_line(line):
     }
 
 
-def _upsert_history(history, index_by_ts, entry, replace=False):
-    """Keep one history row per second; cycle lines can replace JSON dumps."""
-    ts = entry["checked_at"]
-    if ts in index_by_ts:
-        if replace:
-            history[index_by_ts[ts]] = entry
-        return
-    index_by_ts[ts] = len(history)
-    history.append(entry)
-
-
 def read_history_from_logs():
-    """Read and parse all log files to reconstruct history."""
-    history = []
-    log_files = sorted(glob.glob(os.path.join(LOGS_DIR, "bochk_monitor_*.log")))
-    index_by_ts = {}
+    """Read and parse all log files, including rotated backups.
+
+    Rotated backups are immutable, so their parsed rows are cached by
+    path/mtime/size and reused across requests. Only the active file is
+    re-read every time, which keeps a page load cheap on a full volume.
+
+    Returns rows ordered oldest first. Rows are sorted by their own timestamp
+    because the active file keeps the date the process started, which does not
+    match the dates of the lines it contains.
+    """
+    entries_by_ts = {}
+    log_files = _collect_log_files()
 
     for log_file in log_files:
+        for entry in _entries_for_log_file(log_file):
+            # Files are read in write order, so a later file wins when the same
+            # second appears in more than one file.
+            entries_by_ts[entry["checked_at"]] = entry
+
+    _prune_file_entry_cache(log_files)
+    return sorted(entries_by_ts.values(), key=lambda entry: entry["checked_at"])
+
+
+_FILE_ENTRY_CACHE = {}
+_FILE_ENTRY_CACHE_LOCK = threading.Lock()
+
+
+def _prune_file_entry_cache(log_files):
+    """Drop cached rows for log files that are no longer on disk."""
+    live_paths = set(log_files)
+    with _FILE_ENTRY_CACHE_LOCK:
+        for key in [key for key in _FILE_ENTRY_CACHE if key[0] not in live_paths]:
+            del _FILE_ENTRY_CACHE[key]
+
+
+def _entries_for_log_file(log_file):
+    """Return parsed history entries for one log file in file order."""
+    rotated = ROTATED_SUFFIX_PATTERN.search(log_file) is not None
+    cache_key = None
+    if rotated:
         try:
-            with open(log_file, "r", encoding="utf-8") as handle:
-                for line in handle:
-                    parsed = parse_cycle_log_line(line)
-                    if parsed:
-                        _upsert_history(history, index_by_ts, parsed, replace=True)
-                        continue
+            stat = os.stat(log_file)
+        except OSError:
+            return []
+        cache_key = (log_file, stat.st_mtime_ns, stat.st_size)
+        with _FILE_ENTRY_CACHE_LOCK:
+            cached = _FILE_ENTRY_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
-                    error_match = ERROR_PATTERN.search(line)
-                    if error_match:
-                        _upsert_history(
-                            history,
-                            index_by_ts,
-                            {
-                                "checked_at": error_match.group(1),
-                                "available_num": None,
-                                "available_list": [],
-                                "available_branches": [],
-                                "remarks": None,
-                                "eai_code": None,
-                                "error": error_match.group(2),
-                            },
-                        )
-                        continue
+    entries = []
+    try:
+        with open(log_file, "r", encoding="utf-8") as handle:
+            for line in handle:
+                parsed = parse_cycle_log_line(line)
+                if parsed:
+                    entries.append(parsed)
+                    continue
 
-                    json_match = JSON_PATTERN.search(line)
-                    if json_match:
-                        try:
-                            data = ast.literal_eval(json_match.group(2))
-                            if isinstance(data, dict) and "dateQuota" in data:
-                                date_quota = data.get("dateQuota", {})
-                                available_list = [
-                                    date_key
-                                    for date_key, status in date_quota.items()
-                                    if status != "F"
-                                ]
-                                _upsert_history(
-                                    history,
-                                    index_by_ts,
-                                    {
-                                        "checked_at": json_match.group(1),
-                                        "available_num": len(available_list),
-                                        "available_list": available_list,
-                                        "available_branches": [],
-                                        "remarks": None,
-                                        "eai_code": data.get("eaiCode", "SUCCESS"),
-                                        "error": None,
-                                    },
-                                )
-                        except Exception:
-                            pass
-        except Exception:
-            continue
+                error_match = ERROR_PATTERN.search(line)
+                if error_match:
+                    entries.append(
+                        {
+                            "checked_at": error_match.group(1),
+                            "available_num": None,
+                            "available_list": [],
+                            "available_branches": [],
+                            "remarks": None,
+                            "eai_code": None,
+                            "error": error_match.group(2),
+                        }
+                    )
+                    continue
 
-    return history
+                json_match = JSON_PATTERN.search(line)
+                if json_match:
+                    try:
+                        data = ast.literal_eval(json_match.group(2))
+                        if isinstance(data, dict) and "dateQuota" in data:
+                            date_quota = data.get("dateQuota", {})
+                            available_list = [
+                                date_key
+                                for date_key, status in date_quota.items()
+                                if status != "F"
+                            ]
+                            entries.append(
+                                {
+                                    "checked_at": json_match.group(1),
+                                    "available_num": len(available_list),
+                                    "available_list": available_list,
+                                    "available_branches": [],
+                                    "remarks": None,
+                                    "eai_code": data.get("eaiCode", "SUCCESS"),
+                                    "error": None,
+                                }
+                            )
+                    except Exception:
+                        pass
+    except OSError:
+        return []
+
+    if cache_key is not None:
+        with _FILE_ENTRY_CACHE_LOCK:
+            _FILE_ENTRY_CACHE[cache_key] = entries
+    return entries
+
+
+_HISTORY_CACHE = {"signature": None, "history": [], "built_at": 0.0}
+_HISTORY_CACHE_LOCK = threading.Lock()
+
+# The active log file grows every monitor cycle, so a short TTL is used instead
+# of re-reading it on every request.
+HISTORY_CACHE_TTL_SECONDS = 30
+
+
+def read_history_from_logs_cached():
+    """Cached wrapper for read_history_from_logs.
+
+    Rotated backups are cached per file, and the merged result is reused for a
+    few seconds so page loads stay fast while new rows still show up shortly
+    after they are written.
+    """
+    log_files = _collect_log_files()
+    signature = _log_signature(log_files)
+    now = time.time()
+    with _HISTORY_CACHE_LOCK:
+        fresh = now - _HISTORY_CACHE["built_at"] < HISTORY_CACHE_TTL_SECONDS
+        if _HISTORY_CACHE["signature"] == signature and fresh:
+            return list(_HISTORY_CACHE["history"])
+    history = read_history_from_logs()
+    with _HISTORY_CACHE_LOCK:
+        _HISTORY_CACHE["signature"] = signature
+        _HISTORY_CACHE["history"] = history
+        _HISTORY_CACHE["built_at"] = time.time()
+    return list(history)
 
 
 def _setup_logger():

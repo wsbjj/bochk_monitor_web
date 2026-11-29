@@ -28,6 +28,33 @@
       </div>
       <div class="card-body">
         <a href="{{ url_for('index') }}" class="btn btn-secondary btn-sm mb-3">← 返回状态页</a>
+        <form class="row g-2 align-items-end mb-3" method="get" action="{{ url_for('history') }}">
+          <div class="col-auto">
+            <label class="form-label mb-0" for="history-date"><small>按日期筛选</small></label>
+            <input class="form-control form-control-sm" type="date" id="history-date" name="date"
+                   value="{{ date_filter or '' }}"
+                   {% if first_day %}min="{{ first_day }}" max="{{ last_day }}"{% endif %}>
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-primary btn-sm" type="submit">筛选</button>
+          </div>
+          {% if date_filter %}
+          <div class="col-auto">
+            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('history') }}">清除</a>
+          </div>
+          {% endif %}
+        </form>
+        {% if days %}
+        <div class="mb-3">
+          <small class="text-muted d-block mb-1">有记录的日期（{{ days | length }} 天，{{ first_day }} ~ {{ last_day }}）</small>
+          <div style="max-height: 6.5rem; overflow-y: auto;">
+            {% for day in days %}
+            <a class="badge {% if day == date_filter %}bg-primary{% else %}bg-light text-dark border{% endif %} text-decoration-none me-1 mb-1"
+               href="{{ url_for('history', date=day) }}">{{ day }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
         <div class="table-responsive">
           <table class="table table-hover table-sm">
             <thead class="table-light">
@@ -89,7 +116,25 @@
             </tbody>
           </table>
         </div>
-        <small class="text-muted">{{ history | length }} 条记录</small>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <small class="text-muted">
+            共 {{ total_records }} 条{% if date_filter %}（已按 {{ date_filter }} 筛选）{% endif %}，
+            全库 {{ all_records }} 条，第 {{ page }} / {{ total_pages }} 页，每页 {{ per_page }} 条
+          </small>
+          {% if total_pages > 1 %}
+          <nav aria-label="历史记录分页">
+            <ul class="pagination pagination-sm mb-0">
+              {% set base_args = {'date': date_filter} if date_filter else {} %}
+              <li class="page-item {% if page <= 1 %}disabled{% endif %}">
+                <a class="page-link" href="{{ url_for('history', page=page-1, **base_args) }}">上一页</a>
+              </li>
+              <li class="page-item {% if page >= total_pages %}disabled{% endif %}">
+                <a class="page-link" href="{{ url_for('history', page=page+1, **base_args) }}">下一页</a>
+              </li>
+            </ul>
+          </nav>
+          {% endif %}
+        </div>
       </div>
     </div>
   </div>

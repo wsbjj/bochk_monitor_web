@@ -6,13 +6,14 @@ managing monitor configuration, and viewing monitoring history.
 
 import glob
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, flash, jsonify, redirect, render_template, request, url_for
 from flask_basicauth import BasicAuth
 
 from .config import get_persistence_info, load_config, save_config
-from .logger import logger, read_history_from_logs, TIMEZONE_OFFSET
+from .logger import logger, read_history_from_logs_cached, TIMEZONE_OFFSET
 from .version import APP_VERSION, get_build_time
 from .monitor import (
     collect_district_availability,
@@ -320,9 +321,52 @@ def register_routes(app, monitor_state):
     @app.route("/history")
     def history():
         """Display monitoring history in reverse chronological order."""
-        # Read from logs to show full history
-        full_history = read_history_from_logs()
-        return render_template("history.html", history=full_history[::-1])
+        full_history = read_history_from_logs_cached()
+
+        date_filter = (request.args.get("date") or "").strip()
+        if date_filter and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_filter):
+            date_filter = ""
+        if date_filter:
+            filtered = [
+                entry
+                for entry in full_history
+                if entry["checked_at"].startswith(date_filter)
+            ]
+        else:
+            filtered = full_history
+
+        # Newest first, so page 1 holds the most recent checks.
+        filtered = filtered[::-1]
+
+        try:
+            page = int(request.args.get("page", "1"))
+        except ValueError:
+            page = 1
+        page = max(page, 1)
+        per_page = 200
+        total = len(filtered)
+        total_pages = max((total + per_page - 1) // per_page, 1)
+        if page > total_pages:
+            page = total_pages
+
+        # Newest first inside the page.
+        start = (page - 1) * per_page
+        page_rows = filtered[start : start + per_page]
+        days = sorted({entry["checked_at"][:10] for entry in full_history}, reverse=True)
+
+        return render_template(
+            "history.html",
+            history=page_rows,
+            total_records=total,
+            all_records=len(full_history),
+            page=page,
+            total_pages=total_pages,
+            per_page=per_page,
+            date_filter=date_filter,
+            days=days,
+            first_day=days[-1] if days else None,
+            last_day=days[0] if days else None,
+        )
 
     @app.route("/config", methods=["POST"])
     def update_config():

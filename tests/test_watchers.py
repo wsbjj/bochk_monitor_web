@@ -335,6 +335,37 @@ class BochkParseTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_read_history_includes_rotated_backups_in_date_order(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            # The active file keeps the process start date but holds the newest
+            # lines; rotated backups carry the day they were rotated out.
+            rotated_old = os.path.join(tmp.name, "bochk_monitor_2026_08_01.log.2026-08-02")
+            rotated_new = os.path.join(tmp.name, "bochk_monitor_2026_08_01.log.2026-08-03")
+            active = os.path.join(tmp.name, "bochk_monitor_2026_08_01.log")
+            with open(rotated_old, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "2026-08-02 20:00:00,000 INFO: Monitor cycle: 1 available dates: ['20260802'] branches: -\n"
+                )
+            with open(rotated_new, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "2026-08-03 20:00:00,000 INFO: Monitor cycle: 0 available dates: [] branches: -\n"
+                )
+            with open(active, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "2026-08-04 08:00:00,000 INFO: Monitor cycle: 2 available dates: ['20260804', '20260805'] branches: -\n"
+                )
+            with mock.patch("src.logger.LOGS_DIR", tmp.name):
+                from src.logger import read_history_from_logs
+
+                history = read_history_from_logs()
+            self.assertEqual(
+                [entry["checked_at"] for entry in history],
+                ["2026-08-02 20:00:00", "2026-08-03 20:00:00", "2026-08-04 08:00:00"],
+            )
+        finally:
+            tmp.cleanup()
+
 
 class SendEmailRecipientTests(unittest.TestCase):
     @mock.patch("src.send_email.smtplib.SMTP_SSL")
